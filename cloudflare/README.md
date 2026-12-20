@@ -1,0 +1,48 @@
+# Cloudflare downstream plan
+
+**Goal** — Run the LobeHub web app and server on Cloudflare with the smallest maintainable set of differences. Use [official LobeHub clients](https://github.com/lobehub/lobehub/releases) and keep their server API working.
+
+**Architecture** — Track [canary](https://github.com/lobehub/lobehub/tree/canary) for early compatibility work. Track [stable releases](https://github.com/lobehub/lobehub/releases/latest) independently for production. Apply the same small, reviewed Cloudflare changes to each source tree. A canary commit can lack fixes present on the stable branch.
+
+**Tech stack** — Git, GitHub Actions, Python 3 and HexyBot on Node 24 for maintenance. LobeHub uses Hono, Vite, Drizzle and PostgreSQL. The Cloudflare runtime and data services below are proposals. There is no deployment in this pilot.
+
+## Daily review
+
+[HexyBot upstream](../.github/workflows/hexybot-upstream.yml) runs at 06:17 Hong Kong time and on manual dispatch from `canary`. The pinned HexyBot maintenance module summarizes the public comparison. A capped report requires checking the full comparison. Git uses the actual snapshots for the candidate. The workflow has no model, deployment or App credentials.
+
+1. Read the [adopted upstream SHA](upstream.sha) on `canary`. Fetch the official stable releases and verify [stable source records](stable.txt) against Git tags. Each line holds a tag, peeled commit and release ID. Tracking starts at v2.3.11. The file records discovery only.
+2. If either source changed, use the last adopted upstream tree as the three-way merge base. The workflow keeps upstream Actions definitions in [an inactive directory](../.github/upstream-workflows), including new definitions. Only downstream workflows belong in the active directory. No incoming build script runs during import.
+3. Open the [pending comparison](https://github.com/hongkongkiwi-cloudflare/cf-lobehub/compare/canary...hexybot/upstream-canary?expand=1) from the run summary and create one review PR into this fork's `canary`. Organization policy prevents Actions from opening it. Subsequent runs append to that branch only when its tree can be reproduced. Do not edit it. Use a separate branch for adaptations.
+4. Inspect migrations, auth, API contracts, lockfiles, agent instructions, deployment inputs and the actual source delta. Run appropriate upstream checks and the Cloudflare contract tests below as they become available. Passing importer tests alone says nothing about runtime compatibility. Use a merge commit and delete the merged review branch. Only merging advances the adopted SHA.
+
+A conflict, changed license, moved tag, missing history or edited branch needs investigation. The fetch covers 512 upstream commits, 64 downstream commits and 100 recent release entries. For a gap, fetch more history in an isolated clone, confirm ancestry and reconcile every missed stable source. Preserve manual commits. Rebuild the candidate on a separate branch and review the pin with the changes. Never reset the downstream to upstream or advance just the pin to silence a failure.
+
+To check the importer locally, run these commands from the repository root. Expect synthetic Git and release tests to pass and workflow lint to be silent.
+
+```sh
+python3 -B -m unittest discover -s cloudflare -v
+actionlint .github/workflows/hexybot-upstream.yml
+```
+
+To pause updates, disable **HexyBot upstream** in Actions. To undo an accepted import, revert its merge including the pin and reconcile the review branch before resuming. Reverting source does not undo a database migration.
+
+## Service scope and next steps (proposed)
+
+1. **Capture the service contract.** Start with failing probes under `cloudflare/tests/` for a served SPA route, login and session renewal, model listing, streamed chat and cancellation, persistence after reconnect and cross-user isolation. Use a fake provider, disposable stores and the same fixtures against the upstream server and the Cloudflare preview. Record any intentional difference.
+2. **Choose the smallest runtime change.** Try the Hono fetch handler and static assets on Workers. Inventory Node-only work in `apps/server/src/services/fileParse`, subprocesses, background jobs, Redis, long connections and upload limits. If a Node service is needed, test the unmodified server in a Cloudflare Container behind a Worker before porting internals. Test uploads against R2 through the existing S3 interface.
+3. **Prove data compatibility.** Start with PostgreSQL and test [Hyperdrive](https://developers.cloudflare.com/hyperdrive/) for Worker connections. Check pool behavior, session semantics, migrations, JSONB, transactions, full-text search and vector ranking. [D1 uses SQLite semantics](https://developers.cloudflare.com/d1/). Evaluate a narrow D1 adapter only for an isolated workload that passes the same tests. Avoid forking the schema or translating arbitrary SQL.
+4. **Limit local edits.** Keep a list here of every necessary upstream code change, its reason, contract test and removal condition. Prefer configuration, provider interfaces and upstreamable fixes. Currently there are no runtime patches. Keep upstream client sources intact to avoid deletion conflicts. Exclude desktop, mobile, CLI, SDK publishing, signing and update servers from our build. If an official client fails, reproduce against the official server first and prefer fixing the server boundary.
+5. **Gate promotion.** Build the exact stable tag plus the reviewed overlay in isolation. Verify stable-only changes, schema upgrades and rollback using a disposable previous-version database. Exercise the same web and official-client probes against staging. Review [upstream license terms](../LICENSE) and permissions for the intended use before distributing a modified build.
+
+## Releases (proposed)
+
+- Refer users to the official release for clients and upstream notes. Ignore PR nightlies and desktop-only rebuilds for service deployment. Record why a stable version was skipped. Check server, web, shared packages, dependencies, migrations and build inputs before declaring it client-only.
+- Give a verified service build its own version, for example `cf-v2.3.11.1`. Increment the suffix for a Cloudflare-only fix. Record the upstream tag and SHA, overlay commit, tested artifact digest, schema version, differences, checks and previous working deployment. Never label a canary build as stable.
+- Require approval for production. Promote the tested artifact, verify the live version and health, then repeat the client smoke tests. Restore the previous version on failure only when its schema is compatible. Otherwise stop and follow the reviewed data recovery plan. Never republish official binaries or reuse upstream package identities.
+
+## Reusable HexyBot features (proposed)
+
+1. **Source registration and history.** Store repository IDs, tracked refs, release filters, accepted SHA, protected paths and budgets per installation. Separate discovered, proposed, merged, verified, released and deployed states. Test a fork, unrelated histories, missing pages, moved tags and replay after a crash.
+2. **One review per source.** Rebuild the three-way candidate deterministically, report local changes and identify redundant patches. Use a scoped App publisher to maintain one draft with current CI and a compare link. Stop on human edits, permission changes or unresolved conflicts.
+3. **Compatibility checks and targeted repair.** Run trusted tests against the baseline and candidate without publisher secrets. Give an agent only the failing contract and bounded code context. Require an independent rerun and a reviewed patch before adoption.
+4. **Release and fleet tracking.** Show source lag, pending security fixes, patch count, failing contracts and deployed version for each enrolled service. Reuse a versioned workflow with repository-specific adapters. Test isolation and retry budgets on a second project before widening access.

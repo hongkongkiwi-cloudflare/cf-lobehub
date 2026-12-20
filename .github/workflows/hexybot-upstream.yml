@@ -1,0 +1,151 @@
+name: HexyBot upstream
+
+on:
+  schedule:
+    - cron: '17 22 * * *' # 06:17 Hong Kong
+  workflow_dispatch:
+  pull_request:
+    branches: [canary]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.repository_id == '1504024214'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: cloudflare
+      - run: python3 -B -m unittest discover -s cloudflare -v
+
+  scan:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/canary'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      changed: ${{ steps.inspect.outputs.changed }}
+      head: ${{ steps.inspect.outputs.head }}
+      releases: ${{ steps.inspect.outputs.releases }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: cloudflare
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: hexybot/hexybot
+          ref: 8c4229418c7e4ed06e2a84094bb78a1f272034a7
+          path: engine
+          sparse-checkout: src/maintenance
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Check source and official stable releases
+        id: inspect
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=lobehub/lobehub
+          [[ $(gh api "repos/$repo" --jq .id) == 643445235 ]]
+          base=$(cat cloudflare/upstream.sha)
+          head=$(gh api "repos/$repo/branches/canary" --jq .commit.sha)
+          [[ $base =~ ^[a-f0-9]{40}$ && $head =~ ^[a-f0-9]{40}$ ]]
+          gh api "repos/$repo/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          git ls-remote --tags "https://github.com/$repo.git" 'refs/tags/v*' > "$RUNNER_TEMP/tags"
+          history="$RUNNER_TEMP/stable.txt"
+          python3 -I cloudflare/releases.py cloudflare/stable.txt "$RUNNER_TEMP/releases.json" "$RUNNER_TEMP/tags" > "$history"
+          read -r tag stable _ < <(tail -1 "$history")
+          {
+            echo "### [Canary changes](https://github.com/$repo/compare/$base...$head)"
+            echo "Adopted $base → upstream $head"
+            echo "Latest tracked stable [$tag](https://github.com/$repo/releases/tag/$tag) at $stable"
+            echo "These are source references. No Cloudflare build or deployment was verified."
+          } >> "$GITHUB_STEP_SUMMARY"
+          BASE="$base" HEAD_SHA="$head" node --input-type=module <<'JS' >> "$GITHUB_STEP_SUMMARY"
+          import { investigate } from './engine/src/maintenance/index.ts';
+          const { GH_TOKEN, BASE, HEAD_SHA, GITHUB_REPOSITORY } = process.env;
+          try {
+            const report = await investigate('upstream-scan', {
+              repo: GITHUB_REPOSITORY, upstream: 'lobehub/lobehub', base: BASE, head: HEAD_SHA,
+            }, GH_TOKEN);
+            // Commit messages are untrusted. Only expose counts.
+            console.log(`HexyBot found ${report.evidence.length} commits${report.incomplete ? ' (partial report)' : ''}.`);
+          } catch (error) {
+            if (error.message !== 'GitHub response exceeded limit.') throw error;
+            console.log('HexyBot report exceeded its size limit. Review the full Git comparison.');
+          }
+          JS
+          if [[ $base != "$head" ]] || ! cmp -s cloudflare/stable.txt "$history"; then
+            {
+              echo 'changed=true'
+              echo "head=$head"
+              echo "releases=$(base64 -w0 "$history")"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "No source or stable release changes." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  stage:
+    needs: scan
+    if: needs.scan.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    env:
+      BRANCH: hexybot/upstream-canary
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 64
+      - name: Prepare a cumulative review commit without checking out upstream
+        id: build
+        env:
+          HEAD_SHA: ${{ needs.scan.outputs.head }}
+          RELEASES: ${{ needs.scan.outputs.releases }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch --no-tags --depth=512 https://github.com/lobehub/lobehub.git "$HEAD_SHA"
+          previous=$(git ls-remote --heads origin "refs/heads/$BRANCH" | cut -f1)
+          args=("$GITHUB_SHA" "$HEAD_SHA")
+          if [[ -n $previous ]]; then
+            git fetch --no-tags --depth=64 origin "$previous"
+            args+=("$previous")
+          fi
+          commit=$(base64 -d <<< "$RELEASES" | python3 -I cloudflare/sync.py "${args[@]}")
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+      - name: Fast-forward the review branch only
+        if: steps.build.outputs.commit != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.build.outputs.commit }}
+          PREVIOUS: ${{ steps.build.outputs.previous }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          refs=$(git ls-remote --heads origin refs/heads/canary "refs/heads/$BRANCH")
+          [[ $(awk '$2=="refs/heads/canary" {print $1}' <<< "$refs") == "$GITHUB_SHA" ]]
+          [[ $(awk -v ref="refs/heads/$BRANCH" '$2==ref {print $1}' <<< "$refs") == "$PREVIOUS" ]]
+          git push origin "$COMMIT:refs/heads/$BRANCH"
+      - name: Link to review
+        run: |
+          echo "[Review pending changes](https://github.com/$GITHUB_REPOSITORY/compare/canary...$BRANCH?expand=1)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Check the server, database and deployment contract before merging. No release was published." >> "$GITHUB_STEP_SUMMARY"
