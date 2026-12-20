@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 
 const base = new URL(process.argv[2]);
-assert(base.protocol === 'https:' || base.hostname === '127.0.0.1');
+assert(
+  process.env.PREVIEW_TOKEN
+    ? base.protocol === 'https:' && base.origin === process.env.PREVIEW_ORIGIN
+    : base.hostname === '127.0.0.1',
+);
 const headers = process.env.PREVIEW_TOKEN ? { 'x-preview-token': process.env.PREVIEW_TOKEN } : {};
 for (const path of ['/api/v1/health', '/', '/signin', '/api/auth/get-session']) {
   const response = await fetch(new URL(path, base), {
