@@ -22,6 +22,11 @@ export function providers(env) {
       S3_SET_ACL: '0',
     });
   }
+  if (env.REDIS) {
+    Object.assign(settings, {
+      REDIS_PROXY_URL: 'http://redis.lobe.internal/cmd',
+    });
+  }
   return settings;
 }
 
