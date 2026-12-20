@@ -14,7 +14,7 @@ createServer(async (req, res) => {
     return;
   }
   res.writeHead(200, { 'content-type': 'text/event-stream' });
-  for (const delta of [{ role: 'assistant' }, { content: 'ORANGE' }, {}]) {
+  for (const delta of [{ role: 'assistant' }, { content: 'OR' }, { content: 'ANGE' }, {}]) {
     const chunk = {
       id: 'chatcmpl-test',
       object: 'chat.completion.chunk',

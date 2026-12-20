@@ -7,10 +7,6 @@ import { inference, providers } from './services.mjs';
 export { ContainerProxy } from '@cloudflare/containers';
 
 export class LobePreview extends Container {
-  static outboundByHost = {
-    'models.lobe.internal': inference,
-    'objects.lobe.internal': objectRequest,
-  };
   defaultPort = 3210;
   pingEndpoint = 'localhost/api/v1/health';
   sleepAfter = '5m';
@@ -31,6 +27,12 @@ export class LobePreview extends Container {
     return super.fetch(request);
   }
 }
+
+// Assignment invokes the SDK registry setter. A class field shadows it.
+LobePreview.outboundByHost = {
+  'models.lobe.internal': inference,
+  'objects.lobe.internal': objectRequest,
+};
 
 export default {
   fetch(request, env) {

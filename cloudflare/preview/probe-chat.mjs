@@ -46,12 +46,9 @@ const chat = await send('/webapi/chat/openai', {
   stream: true,
 });
 const data = await chat.text();
-process.stdout.write(
-  JSON.stringify([
-    chat.headers.get('content-type'),
-    data.length,
-    data.includes('ORANGE'),
-    data.match(/^event: .+$/gm)?.slice(0, 6),
-  ]) + '\n',
-);
-assert.match(data, /ORANGE/i);
+assert.match(chat.headers.get('content-type'), /^text\/event-stream/);
+const answer = [...data.matchAll(/^event: text\r?\ndata: (.*)$/gm)]
+  .map(([, text]) => JSON.parse(text))
+  .join('');
+assert.match(answer, /ORANGE/i);
+process.stdout.write('Verified streamed reply\n');
