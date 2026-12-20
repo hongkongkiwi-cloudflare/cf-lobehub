@@ -44,3 +44,4 @@ jobs:
           docker cp fake.mjs preview:/tmp/fake.mjs
           docker exec -d preview node /tmp/fake.mjs
           node probe-chat.mjs http://127.0.0.1:43210
+          node ../tests/service-contract.mjs http://127.0.0.1:43210
