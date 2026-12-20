@@ -16,6 +16,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      pull-requests: write
     steps:
       - name: Check repository and branch
         env:
@@ -23,7 +24,7 @@ jobs:
         run: |
           test "$REPOSITORY_ID" = 1504024214
           test "$GITHUB_REF" = refs/heads/canary
-      - uses: hexybot/hexybot/upstream@52b499a157a55d308090cf8c9599ec3d5d681f2b
+      - uses: hexybot/hexybot/upstream@7af208f3aee81cac1f0ea499ed122f2523674421
         id: upstream
         with:
           prepare: 'true'
@@ -35,3 +36,26 @@ jobs:
         run: |
           gh auth setup-git
           git push origin "$COMMIT:refs/heads/hexybot/upstream"
+      - name: Publish or update rolling review PR
+        if: steps.upstream.outputs.commit != ''
+        env:
+          UPSTREAM_SCRIPT: ${{ steps.upstream.outputs.script-path }}
+          PR_TOKEN: ${{ secrets.HEXYBOT_PR_TOKEN || github.token }}
+          PR_BASE: canary
+          PR_HEAD: hexybot/upstream
+          PR_TITLE: 'chore: track upstream lobehub/lobehub changes'
+          PR_FALLBACK: summary
+        run: node "$UPSTREAM_SCRIPT" publish-pr
+      - name: Surface upstream handoff on conflict or guard
+        if: failure() && steps.upstream.outputs.handoff != ''
+        env:
+          UPSTREAM_STATUS: ${{ steps.upstream.outputs.status }}
+          UPSTREAM_HANDOFF: ${{ steps.upstream.outputs.handoff }}
+        run: |
+          {
+            echo "### Upstream tracking handoff ($UPSTREAM_STATUS)"
+            echo ""
+            echo '```json'
+            printf '%s\n' "$UPSTREAM_HANDOFF"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
