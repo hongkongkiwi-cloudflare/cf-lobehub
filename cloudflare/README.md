@@ -4,25 +4,26 @@
 
 **Architecture** — Track [canary](https://github.com/lobehub/lobehub/tree/canary) for early compatibility work. Track [stable releases](https://github.com/lobehub/lobehub/releases/latest) independently for production. Apply the same small, reviewed Cloudflare changes to each source tree. A canary commit can lack fixes present on the stable branch.
 
-**Tech stack** — Git, GitHub Actions, Python 3 and HexyBot on Node 24 for maintenance. LobeHub uses Hono, Vite, Drizzle and PostgreSQL. The Cloudflare runtime and data services below are proposals. There is no deployment in this pilot.
+**Tech stack** — Git, GitHub Actions and HexyBot on Node 24 for maintenance. LobeHub uses Hono, Vite, Drizzle and PostgreSQL. The Cloudflare runtime and data services below are proposals. There is no deployment in this pilot.
 
 ## Daily review
 
-[HexyBot upstream](../.github/workflows/hexybot-upstream.yml) runs at 06:17 Hong Kong time and on manual dispatch from `canary`. The pinned HexyBot maintenance module summarizes the public comparison. A capped report requires checking the full comparison. Git uses the actual snapshots for the candidate. The workflow has no model, deployment or App credentials.
+[HexyBot upstream](../.github/workflows/hexybot-upstream.yml) runs at 06:17 Hong Kong time and on manual dispatch from `canary`. The pinned HexyBot Action reads the [repository policy](../.hexybot/upstream.json) and summarizes the public comparison. A capped report requires checking the full comparison. Git uses the actual snapshots for the candidate. The workflow has no model, deployment or App credentials.
 
 1. Read the [adopted upstream SHA](upstream.sha) on `canary`. Fetch the official stable releases and verify [stable source records](stable.txt) against Git tags. Each line holds a tag, peeled commit and release ID. Tracking starts at v2.3.11. The file records discovery only.
 2. If either source changed, use the last adopted upstream tree as the three-way merge base. The workflow keeps upstream Actions definitions in [an inactive directory](../.github/upstream-workflows), including new definitions. Only downstream workflows belong in the active directory. No incoming build script runs during import.
-3. Open the [pending comparison](https://github.com/hongkongkiwi-cloudflare/cf-lobehub/compare/canary...hexybot/upstream-canary?expand=1) from the run summary and create one review PR into this fork's `canary`. Organization policy prevents Actions from opening it. Subsequent runs append to that branch only when its tree can be reproduced. Do not edit it. Use a separate branch for adaptations.
+3. Open the [pending comparison](https://github.com/hongkongkiwi-cloudflare/cf-lobehub/compare/canary...hexybot/upstream?expand=1) from the run summary and create one review PR into this fork's `canary`. Organization policy prevents Actions from opening it. Subsequent runs append to that branch only when its tree can be reproduced. Do not edit it. Use a separate branch for adaptations.
 4. Inspect migrations, auth, API contracts, lockfiles, agent instructions, deployment inputs and the actual source delta. Run appropriate upstream checks and the Cloudflare contract tests below as they become available. Passing importer tests alone says nothing about runtime compatibility. Use a merge commit and delete the merged review branch. Only merging advances the adopted SHA.
 
 A conflict, changed license, moved tag, missing history or edited branch needs investigation. The fetch covers 512 upstream commits, 64 downstream commits and 100 recent release entries. For a gap, fetch more history in an isolated clone, confirm ancestry and reconcile every missed stable source. Preserve manual commits. Rebuild the candidate on a separate branch and review the pin with the changes. Never reset the downstream to upstream or advance just the pin to silence a failure.
 
-To check the importer locally, run these commands from the repository root. Expect synthetic Git and release tests to pass and workflow lint to be silent.
+## Using the shared Action
 
-```sh
-python3 -B -m unittest discover -s cloudflare -v
-actionlint .github/workflows/hexybot-upstream.yml
-```
+Run `actionlint .github/workflows/hexybot-upstream.yml` here. Run `node --test test/upstream-tracking.test.ts` in the HexyBot checkout at the pinned version. Before upgrading, replay a known upstream interval and compare the resulting tree. Dispatch from this fork's default branch and confirm that unchanged inputs create no commit.
+
+For another project, follow the [HexyBot enrollment guide](https://github.com/hexybot/hexybot/blob/main/docs/maintenance.md#track-a-public-downstream-project-pilot). Give it its own repository IDs, baseline, adapter directory and optional stable release records. Start with read-only permissions. Keep its compatibility tests local. Never copy LobeHub's pins or assume the source and destination branches match.
+
+The root agent instructions, GitHub workflow and HexyBot policy live at their discovery paths. Remove those integrations if the fork stops tracking upstream. Keep the workflow archive inactive while tracking.
 
 To pause updates, disable **HexyBot upstream** in Actions. To undo an accepted import, revert its merge including the pin and reconcile the review branch before resuming. Reverting source does not undo a database migration.
 
