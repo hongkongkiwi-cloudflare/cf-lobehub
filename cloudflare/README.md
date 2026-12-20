@@ -4,7 +4,7 @@
 
 **Architecture** — Track [canary](https://github.com/lobehub/lobehub/tree/canary) for early compatibility work. Track [stable releases](https://github.com/lobehub/lobehub/releases/latest) independently for production. Apply the same small, reviewed Cloudflare changes to each source tree. A canary commit can lack fixes present on the stable branch.
 
-**Tech stack** — Git, GitHub Actions and HexyBot on Node 24 for maintenance. LobeHub uses Hono, Vite, Drizzle and PostgreSQL. The Cloudflare runtime and data services below are proposals. There is no deployment in this pilot.
+**Tech stack** — Git, GitHub Actions and HexyBot on Node 24 for maintenance. LobeHub uses Hono, Vite, Drizzle and PostgreSQL. The stable preview runs separately from canary. Production data services and promotion are still proposals.
 
 ## Daily review
 
@@ -26,6 +26,18 @@ For another project, follow the [HexyBot enrollment guide](https://github.com/he
 The root agent instructions, GitHub workflow and HexyBot policy live at their discovery paths. Remove those integrations if the fork stops tracking upstream. Keep the workflow archive inactive while tracking.
 
 To pause updates, disable **HexyBot upstream** in Actions. To undo an accepted import, revert its merge including the pin and reconcile the review branch before resuming. Reverting source does not undo a database migration.
+
+## Disposable Cloudflare preview
+
+[The preview](preview/) runs the digest-pinned official server for [v2.3.11](https://github.com/lobehub/lobehub/releases/tag/v2.3.11) behind a Worker. This release serves Next.js. Canary uses Hono. Keep their health probes separate. No upstream source files are patched for the preview.
+
+Use synthetic data only. The single container sleeps after five minutes idle. On every start it creates a new PostgreSQL 17 database with pgvector and fresh auth and encryption keys. Disk synchronization is disabled for this disposable database. Search uses the built-in `pg_like` mode without ParadeDB ranking. Outbound internet is disabled. Never attach live credentials, a real database or production traffic.
+
+From `cloudflare/preview`, run `npm ci --ignore-scripts --workspaces=false`, then `node --test verify.mjs`. The [contract workflow](../.github/workflows/cloudflare-preview.yml) also builds the image, checks its application version against the stable ledger and probes health, redirect, sign-in and anonymous session behavior. These checks exercise the pinned stable image. They do not certify the incoming canary build.
+
+The Worker requires the secret `PREVIEW_TOKEN` in the `x-preview-token` header on every request. It strips that header before forwarding. With the token in the environment run `node smoke.mjs https://cf-lobehub-preview.savage-apps.workers.dev`. Keep the secret out of Git, URLs, logs and builds. Rotate it with Wrangler. To stop the preview, disable its public route and remove the preview container application.
+
+For each new stable release compare the official release, source SHA and image version. Inspect the Docker Hub manifest with `docker buildx imagetools inspect lobehub/lobehub:VERSION` (omit the leading v). Update the digest and `version.txt` in a reviewed PR. Run both local and remote probes and record the Worker revision. Revert both pins and redeploy the previous reviewed overlay if the preview fails. Production requires the additional gates below.
 
 ## Service scope and next steps (proposed)
 

@@ -1,0 +1,13 @@
+{
+  "name": "cf-lobehub-preview",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": { "APP_URL": "https://cf-lobehub-preview.savage-apps.workers.dev" },
+  "containers": [
+    { "class_name": "LobePreview", "image": "./Dockerfile", "instance_type": "standard-1", "max_instances": 1 }
+  ],
+  "durable_objects": { "bindings": [{ "name": "LOBE", "class_name": "LobePreview" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LobePreview"] }]
+}
