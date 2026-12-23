@@ -7,6 +7,7 @@ import type {
   ControlMessage,
   InputMessage,
   StreamLink,
+  StreamQuality,
   StreamSource,
 } from '@lobechat/electron-client-ipc/streaming';
 import {
@@ -35,13 +36,20 @@ import {
   windowFrame,
 } from '@lobechat/electron-mac-stream';
 
-import { androidClipboard, macClipboard, simulatorClipboard } from '../clipboard/backends';
+import {
+  androidClipboard,
+  macClipboard,
+  macSyncPasteboard,
+  simulatorClipboard,
+} from '../clipboard/backends';
 import { ClipboardServer } from '../clipboard/endpoints';
+import { PublisherClipboardSync } from '../clipboard/sync';
 import { AimdController } from '../congestion/aimd';
 import { FileReceiver } from '../files/receiver';
 import { adbFor, findAdb, listAndroidDevices } from '../sources/android/adb';
 import { type AndroidInput, openAndroidStream } from '../sources/android/androidStream';
 import { ensureScrcpyServer } from '../sources/android/scrcpyServer';
+import { readDeviceBody } from '../sources/deviceBody';
 import { fitDisplaySize, openPrivacySettings } from '../sources/display';
 import {
   bootSimulator,
@@ -55,12 +63,13 @@ import type { IceServerInput } from '../transport/iceServers';
 import { PublisherSession } from '../transport/publisherSession';
 import type { SignalingChannel } from '../transport/signaling';
 import { applyAndroidInput } from './androidInputBridge';
-import { bitrateProfile, pacingFor } from './bitrate';
+import { bitrateProfile, limitBitrate, pacingFor } from './bitrate';
 import { CursorWatch } from './cursorWatch';
 import { applyDisplayInput } from './displayInputBridge';
 import type { PublishingSource } from './hostCommands';
+import { qualityChange } from './quality';
 import { ScreenLockGuard } from './screenLock';
-import { applySimulatorInput } from './simulatorInputBridge';
+import { applySimulatorInput, type SimulatorPanel } from './simulatorInputBridge';
 import { windowInput } from './windowInput';
 
 const ENCODER_REPORT_MS = 1000;
@@ -74,6 +83,7 @@ interface OpenedSource {
   android?: AndroidInput;
   applyInput?: (message: InputMessage) => void;
   closeInput: () => void;
+  hinge?: (angle: number) => void;
   /** A window's app and title, for the streaming indicator. */
   name?: string;
   /** Width in points of the desktop or window captured, which the viewer scales the cursor by. */
@@ -122,10 +132,13 @@ export class PublisherController {
   private readonly sources: SourceManager;
   private aimd = new AimdController(bitrateProfile('simulator', undefined));
   private link?: StreamLink;
+  /** The viewer's limits on resolution and bitrate; they hold for every source it opens. */
+  private quality: StreamQuality = {};
   private lastEncoderReportMs = -Infinity;
   private hello?: Extract<ControlMessage, { type: 'hello' }>;
   private stream?: VideoStream;
   private applyInput?: (message: InputMessage) => void;
+  private hinge?: (angle: number) => void;
   /** The person at the Mac allowed the desktop in this session; switching back does not ask again. */
   private desktopAllowed = false;
   /** The source being streamed. */
@@ -161,6 +174,13 @@ export class PublisherController {
             ? androidClipboard(this.android.setClipboard)
             : undefined,
     send: (wire) => this.session.sendClipboard(wire),
+    sync: new PublisherClipboardSync({
+      allowed: () =>
+        this.desktopAllowed &&
+        (this.current?.kind === 'display' || this.current?.kind === 'window'),
+      pasteboard: macSyncPasteboard,
+      send: (wire) => this.session.sendClipboard(wire),
+    }),
   });
 
   /** Files go to the Mac, so only a viewer being shown its desktop may send them. */
@@ -235,6 +255,7 @@ export class PublisherController {
     this.cursor.stop();
     this.screenLock.close();
     this.sources.close();
+    this.clipboard.close();
     this.files.close();
     this.session.close();
   }
@@ -260,9 +281,39 @@ export class PublisherController {
     } else if (message.type === 'audio') {
       this.audioChoice = message.enabled;
       this.applyAudio();
+    } else if (message.type === 'quality') {
+      this.setQuality(message);
+    } else if (message.type === 'hinge') {
+      this.hinge?.(message.angle);
     } else if (message.type === 'unlock') {
       this.unlockScreen(message.password);
     }
+  }
+
+  private setQuality({ maxBitrate, maxShortSide }: StreamQuality) {
+    const previous = this.quality;
+    this.quality = { maxBitrate, maxShortSide };
+    if (!this.current) return;
+    const change = qualityChange(this.current.kind, previous, this.quality);
+    if (change === 'reopen') {
+      void this.sources.select(this.current);
+    } else if (change === 'retune') {
+      this.aimd.setLimits(this.bitrateLimits(this.current.kind));
+      this.stream?.setBitrate(this.aimd.current);
+    }
+  }
+
+  /** The bitrate range for a source on this path, which also sets how fast packets may leave. */
+  private bitrateLimits(kind: StreamSource['kind']) {
+    const limits = limitBitrate(
+      bitrateProfile(
+        kind === 'simulator' || kind === 'android' ? 'simulator' : 'display',
+        this.link,
+      ),
+      this.quality.maxBitrate,
+    );
+    this.session.setPacing(pacingFor(this.link, limits.max));
+    return limits;
   }
 
   // The password is the desktop's key: it is typed only for a viewer already shown the desktop.
@@ -332,6 +383,15 @@ export class PublisherController {
     }
   }
 
+  private async sendDeviceBody(udid: string) {
+    try {
+      const body = await readDeviceBody(udid);
+      this.session.sendControl({ body, type: 'device-body', udid });
+    } catch (error) {
+      console.warn(`[streamHost] no device body for ${udid}:`, error);
+    }
+  }
+
   private stopSimulatorAudio() {
     this.audioToken = undefined;
     this.simulatorAudio?.close();
@@ -375,13 +435,7 @@ export class PublisherController {
     const codec = source.kind !== 'android' && this.hello?.decoders.hevc ? 'hevc' : 'h264';
     this.session.useCodec(codec === 'hevc' ? 'h265' : 'h264');
     this.link = this.session.link;
-    this.session.setPacing(pacingFor(this.link));
-    this.aimd = new AimdController(
-      bitrateProfile(
-        source.kind === 'simulator' || source.kind === 'android' ? 'simulator' : 'display',
-        this.link,
-      ),
-    );
+    this.aimd = new AimdController(this.bitrateLimits(source.kind));
     let size: { height: number; width: number } | undefined;
     let active: ActiveSource | undefined;
     const handlers = {
@@ -445,8 +499,10 @@ export class PublisherController {
     this.stream = opened.stream;
     this.applyInput = opened.applyInput;
     this.android = opened.android;
+    this.hinge = opened.hinge;
     this.current = source;
-    if (source.kind === 'display' || source.kind === 'window') this.screenLock.watch();
+    if (source.kind === 'simulator') void this.sendDeviceBody(source.udid);
+    else if (source.kind === 'display' || source.kind === 'window') this.screenLock.watch();
     if (opened.sourceWidth) this.cursor.watch(opened.sourceWidth);
     else this.cursor.stop();
     this.applyAudio();
@@ -471,6 +527,7 @@ export class PublisherController {
           this.stream = undefined;
           this.applyInput = undefined;
           this.android = undefined;
+          this.hinge = undefined;
           this.options.onPublishing?.(viewerName, undefined);
         }
       },
@@ -538,6 +595,7 @@ export class PublisherController {
         },
       },
     );
+    let panel: SimulatorPanel | undefined;
     try {
       const stream = openSimulatorStream(
         {
@@ -547,11 +605,18 @@ export class PublisherController {
           lowLatency: true,
           udid,
         },
-        handlers,
+        {
+          ...handlers,
+          onEvent: (event) => {
+            if (event.type === 'panel') panel = event;
+            else handlers.onEvent?.(event);
+          },
+        },
       );
       return {
-        applyInput: (message: InputMessage) => applySimulatorInput(input, message),
+        applyInput: (message: InputMessage) => applySimulatorInput(input, message, panel),
         closeInput: () => input.close(),
+        hinge: (angle) => input.hinge(angle),
         stream,
       };
     } catch (error) {
@@ -612,7 +677,7 @@ export class PublisherController {
         codec,
         frameRate: 60,
         windowId,
-        ...fitWindowSize(frame, display, this.hello?.viewport),
+        ...fitWindowSize(frame, display, this.hello?.viewport, this.quality.maxShortSide),
       },
       {
         ...handlers,
@@ -659,7 +724,7 @@ export class PublisherController {
         bitrate: this.aimd.current,
         codec,
         frameRate: 60,
-        ...fitDisplaySize(display, this.hello?.viewport),
+        ...fitDisplaySize(display, this.hello?.viewport, this.quality.maxShortSide),
       },
       {
         ...handlers,

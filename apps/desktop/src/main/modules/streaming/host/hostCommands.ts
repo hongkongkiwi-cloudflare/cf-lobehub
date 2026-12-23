@@ -10,11 +10,13 @@ export type PublishingSource =
 /** Commands the main process sends to the stream host utility process over its parentPort. */
 export type HostCommand =
   | { type: 'attach-viewer' }
-  /** Publisher and viewer in one process over localhost (M0 harness). */
+  /** Publisher and viewer in one process over localhost: this Mac's own Simulators. */
   | { type: 'start-loopback' }
   /** One end of a real session; signaling flows through the main process and Device Gateway. */
   | {
       iceServers: IceServerInput[];
+      /** Viewer role: connect through TURN only and log what the relay answers. */
+      relayOnly?: boolean;
       role: 'publisher' | 'viewer';
       type: 'start';
       /** Viewer role: the credential this publisher issued earlier, presented in the hello. */
