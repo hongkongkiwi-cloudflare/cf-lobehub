@@ -1,5 +1,4 @@
 import { getGoalCommand, isGoalCommandFailed } from '@lobechat/shared-tool-ui/goal-command';
-import { normalizeBuiltinToolIdentifier } from '@lobechat/types';
 import { Icon } from '@lobehub/ui';
 import { cssVar } from '@lobehub/ui/stylex/cssVar.stylex';
 import * as stylex from '@stylexjs/stylex';
@@ -14,7 +13,7 @@ import { shinyTextStyles } from '@/styles';
 import { useDensity } from '@/styles/density';
 import { sx } from '@/styles/sx';
 
-import { getToolDisplayName } from '../../toolDisplayNames';
+import { getBuiltinApiLabel, getToolDisplayName } from '../../toolDisplayNames';
 import { extractToolKeyword, getShellCommandTitle } from './extractToolKeyword';
 
 export const styles = stylex.create({
@@ -67,6 +66,8 @@ interface ToolTitleProps {
   identifier: string;
   isAborted?: boolean;
   isLoading?: boolean;
+  /** Waits for approval, or was declined: neither running nor done. */
+  isNotRun?: boolean;
   partialArgs?: Record<string, unknown>;
   /** The settled tool result, so a failed goal command is not titled as done. */
   result?: { error?: unknown; state?: any };
@@ -82,7 +83,7 @@ const isCJK = (value: string) => /[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]/.tes
  * keep the "<label> <keyword>" shape in the smaller code font.
  */
 const ToolTitle = memo<ToolTitleProps>(
-  ({ identifier, apiName, args, partialArgs, isLoading, isAborted, result }) => {
+  ({ identifier, apiName, args, partialArgs, isLoading, isAborted, isNotRun, result }) => {
     const { t } = useTranslation('plugin');
     const { compact } = useDensity();
     const labelCompact = compact && !isAborted && styles.labelCompact;
@@ -95,9 +96,11 @@ const ToolTitle = memo<ToolTitleProps>(
     // `builtins.<identifier>.apiName.<apiName>`; everything else falls back to
     // the workflow-summary display name (MCP short labels / title-cased
     // apiName), prefixed with the plugin title when we actually know it.
-    const actionLabel = t(
-      `builtins.${normalizeBuiltinToolIdentifier(identifier)}.apiName.${apiName}`,
-      { defaultValue: '' },
+    const actionLabel = getBuiltinApiLabel(
+      (key) => t(key as any, { defaultValue: '' }) as string,
+      identifier,
+      apiName,
+      isLoading ? 'running' : isNotRun || isAborted ? 'notRun' : 'settled',
     );
 
     const effectiveArgs = args ?? partialArgs;
@@ -180,7 +183,7 @@ const ToolTitle = memo<ToolTitleProps>(
                       <Icon icon={ChevronRight} />
                     </>
                   )}
-                  <span>{getToolDisplayName(apiName)}</span>
+                  <span>{getToolDisplayName(apiName, { identifier, isRunning: isLoading })}</span>
                 </>
               )}
             </span>
