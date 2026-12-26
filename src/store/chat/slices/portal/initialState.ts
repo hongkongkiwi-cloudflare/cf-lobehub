@@ -32,6 +32,7 @@ export enum PortalViewType {
   MemoryDetail = 'memoryDetail',
   MessageDetail = 'messageDetail',
   Notebook = 'notebook',
+  SkillDetail = 'skillDetail',
   TaskDetail = 'taskDetail',
   TaskResult = 'taskResult',
   Thread = 'thread',
@@ -59,6 +60,8 @@ export interface PortalFile {
   chunkId?: string;
   chunkText?: string;
   fileId: string;
+  /** The file name when the opener knows it, so the panel can prepare before the file loads. */
+  name?: string;
   /**
    * Render from this source instead of fetching the file item. An agent-share
    * visitor previews files the creator's run produced, which the visitor's
@@ -159,6 +162,8 @@ export type PortalViewData =
       params?: Record<string, any>;
       type: PortalViewType.ToolUI;
     }
+  /** An agent-owned skill; without `agentId` the view looks the owner up by the skill id. */
+  | { agentId?: string; skillId: string; type: PortalViewType.SkillDetail }
   | { startMessageId?: string; threadId?: string; type: PortalViewType.Thread }
   | { topicId: string; type: PortalViewType.Topic }
   | { agentId: string; type: PortalViewType.GroupThread }
